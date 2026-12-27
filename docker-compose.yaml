@@ -1,0 +1,199 @@
+name: ${COMPOSE_PROJECT_NAME:-wisp-deploy}
+
+services:
+  mysql:
+    build:
+      context: ./mysql
+      dockerfile: Dockerfile
+      args:
+        MYSQL_VERSION: "${MYSQL_VERSION:-8.4}"
+    environment:
+      # 禁止挂载 env_file: .env，仅传入合法 MySQL 初始化与凭据变量。
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请配置 .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-wisp}
+      MYSQL_USER: ${MYSQL_USER:-wisp}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请配置 .env}
+    ports:
+      # 使用独立 MYSQL_BIND_ADDRESS（默认仅回环 127.0.0.1），禁止与前后端共用 BIND_ADDRESS。
+      - "${MYSQL_BIND_ADDRESS:-127.0.0.1}:${MYSQL_PORT:-10306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'MYSQL_PWD="$$MYSQL_PASSWORD" mysqladmin ping -h 127.0.0.1 -u "$$MYSQL_USER" --silent',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    stop_grace_period: 1m
+    mem_limit: ${MYSQL_MEM_LIMIT:-1g}
+    init: true
+    restart: unless-stopped
+
+  neo4j:
+    build:
+      context: ./neo4j
+      dockerfile: Dockerfile
+      args:
+        NEO4J_VERSION: "${NEO4J_VERSION:-5.26-community}"
+    environment:
+      # 禁止挂载 env_file: .env，仅传入合法 Neo4j 配置键，避免非配置变量触发 Unrecognized setting。
+      NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:?请配置 .env}"
+      NEO4J_server_memory_heap_initial__size: ${NEO4J_HEAP_INITIAL_SIZE:-512m}
+      NEO4J_server_memory_heap_max__size: ${NEO4J_HEAP_MAX_SIZE:-512m}
+      NEO4J_server_memory_pagecache_size: ${NEO4J_PAGECACHE_SIZE:-512m}
+      NEO4J_dbms_security_procedures_unrestricted: apoc.*
+      NEO4J_dbms_security_procedures_allowlist: apoc.*
+    ports:
+      - "${NEO4J_BIND_ADDRESS:-127.0.0.1}:${NEO4J_HTTP_PORT:-10474}:7474"
+      - "${NEO4J_BIND_ADDRESS:-127.0.0.1}:${NEO4J_BOLT_PORT:-10687}:7687"
+    volumes:
+      # 严禁挂载卷覆盖 /plugins，以免遮蔽镜像离线预装的 APOC Core JAR。
+      - neo4j-data:/data
+      - neo4j-logs:/logs
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'cypher-shell -a bolt://127.0.0.1:7687 -u "$${NEO4J_AUTH%%/*}" -p "$${NEO4J_AUTH#*/}" "RETURN 1" >/dev/null',
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 45s
+    stop_grace_period: 1m
+    mem_limit: ${NEO4J_MEM_LIMIT:-2g}
+    init: true
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ${BACKEND_SOURCE:-./wisp-be}
+      dockerfile: Dockerfile
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-10000}:8000"
+    environment:
+      # 禁止挂载 env_file: .env，显式列举后端实际消费变量，确保 MYSQL_ROOT_PASSWORD 绝不注入 backend 容器。
+      # 固定容器内拓扑与运行态，防止本地开发期 .env 的 localhost 或相对路径穿透进容器。
+      APP_NAME: ${APP_NAME:-wisp-be}
+      APP_ENV: production
+      APP_HOST: "0.0.0.0"
+      APP_PORT: "8000"
+      APP_PATH_PREFIX: ${APP_PATH_PREFIX:-/artisan-engine/wisp/api}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATA_DIR: /workspace/data
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?请配置 .env}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
+      # 平面 2 MySQL 与平面 1 Neo4j（仅业务账号，不含 MYSQL_ROOT_PASSWORD）。
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-wisp}
+      MYSQL_USER: ${MYSQL_USER:-wisp}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请配置 .env}
+      MYSQL_CONNECT_TIMEOUT_SECONDS: ${MYSQL_CONNECT_TIMEOUT_SECONDS:-5}
+      MYSQL_OPERATION_TIMEOUT_SECONDS: ${MYSQL_OPERATION_TIMEOUT_SECONDS:-10}
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: ${NEO4J_USER:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:?请配置 .env}
+      NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}
+      # 单公司 Wisp 协同与交互策略（8 项）。
+      WISP_MAX_HOPS: ${WISP_MAX_HOPS:-3}
+      WISP_VOICE_PROACTIVE_ENABLED: ${WISP_VOICE_PROACTIVE_ENABLED:-true}
+      WISP_VOICE_COOLDOWN_SECONDS: ${WISP_VOICE_COOLDOWN_SECONDS:-5}
+      WISP_DEFAULT_ARTIFACT_SENSITIVITY: ${WISP_DEFAULT_ARTIFACT_SENSITIVITY:-unclassified}
+      WISP_GUIDANCE_MAX_ACTIVE: ${WISP_GUIDANCE_MAX_ACTIVE:-5}
+      WISP_APPROVER_AUTH_SUBJECTS: ${WISP_APPROVER_AUTH_SUBJECTS:-}
+      WISP_ARTIFACT_MAX_UPLOAD_BYTES: ${WISP_ARTIFACT_MAX_UPLOAD_BYTES:-20971520}
+      WISP_ARTIFACT_INSPECT_MAX_CHARS: ${WISP_ARTIFACT_INSPECT_MAX_CHARS:-4000}
+      # hy-memory 长期记忆（存储路径固定于命名卷，其余 7 项显式注入）。
+      HY_MEMORY_STORAGE_DIR: /workspace/data/hy_memory
+      HY_MEMORY_LLM_BASE_URL: ${HY_MEMORY_LLM_BASE_URL:-}
+      HY_MEMORY_LLM_API_KEY: ${HY_MEMORY_LLM_API_KEY:-}
+      HY_MEMORY_LLM_MODEL: ${HY_MEMORY_LLM_MODEL:-}
+      HY_MEMORY_EMBEDDING_BASE_URL: ${HY_MEMORY_EMBEDDING_BASE_URL:-}
+      HY_MEMORY_EMBEDDING_API_KEY: ${HY_MEMORY_EMBEDDING_API_KEY:-}
+      HY_MEMORY_EMBEDDING_MODEL: ${HY_MEMORY_EMBEDDING_MODEL:-}
+      HY_MEMORY_EMBEDDING_DIMS: ${HY_MEMORY_EMBEDDING_DIMS:-}
+      # 主对话模型服务（7 项）。
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL_NAME: ${LLM_MODEL_NAME:-}
+      LLM_PROFILE: ${LLM_PROFILE:-entrance}
+      LLM_TOKEN_COUNTER_MODE: ${LLM_TOKEN_COUNTER_MODE:-local}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      LLM_CONTEXT_WINDOW_TOKENS: ${LLM_CONTEXT_WINDOW_TOKENS:-131072}
+      # presence 实时语音配置（11 项，默认关闭）。
+      VOICE_ENABLED: ${VOICE_ENABLED:-false}
+      VOICE_ASR_PROVIDER: ${VOICE_ASR_PROVIDER:-}
+      VOICE_TTS_PROVIDER: ${VOICE_TTS_PROVIDER:-}
+      VOICE_VAD_PROVIDER: ${VOICE_VAD_PROVIDER:-silero}
+      VOICE_ASR_API_KEY: ${VOICE_ASR_API_KEY:-}
+      VOICE_TTS_API_KEY: ${VOICE_TTS_API_KEY:-}
+      VOICE_ASR_MODEL: ${VOICE_ASR_MODEL:-}
+      VOICE_TTS_MODEL: ${VOICE_TTS_MODEL:-}
+      VOICE_VAD_MODEL_PATH: ${VOICE_VAD_MODEL_PATH:-}
+      VOICE_MAX_CONCURRENT_SESSIONS: ${VOICE_MAX_CONCURRENT_SESSIONS:-20}
+      VOICE_WS_TICKET_TTL_SECONDS: ${VOICE_WS_TICKET_TTL_SECONDS:-30}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - backend-data:/workspace/data
+      # 若需挂载单个只读配置文件，必须使用长语法并设置 create_host_path: false，防止缺失文件时自动建目录：
+      # - type: bind
+      #   source: ./example.yaml
+      #   target: /workspace/config/example.yaml
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
+    healthcheck:
+      # 仅探测应用自身存活（/health 为已落地的根路径探针）；使用 ProxyHandler({}) 绕过容器内可能存在的代理环境变量。
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8000/health', timeout=5).close()",
+        ]
+      interval: 15s
+      timeout: 6s
+      retries: 10
+      start_period: 30s
+    mem_limit: ${BACKEND_MEM_LIMIT:-1g}
+    init: true
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ${FRONTEND_SOURCE:-./wisp-fe}
+      dockerfile: Dockerfile
+    environment:
+      BACKEND_UPSTREAM: backend:8000
+      CLIENT_MAX_BODY_SIZE: ${CLIENT_MAX_BODY_SIZE:-100m}
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-10080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
+    init: true
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+  neo4j-data:
+  neo4j-logs:
+  backend-data:

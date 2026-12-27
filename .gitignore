@@ -1,0 +1,49 @@
+*
+# 默认忽略全部文件；采用白名单显式放行 deploy 编排配置、模板与文档。
+
+# 根目录 deploy 工程文件。
+!/.gitignore
+!/.env.example
+!/AGENTS.md
+!/README.md
+!/CHANGELOG.md
+!/docker-compose.yaml
+
+# 自定义基础设施目录（遵循“目录先行”三段式放行）。
+!/mysql/
+!/mysql/**/
+!/mysql/**/.gitkeep
+!/mysql/**/*
+!/neo4j/
+!/neo4j/**/
+!/neo4j/**/.gitkeep
+!/neo4j/**/*
+
+# 若按需新增其他基础设施目录（如 <infra>/），必须遵循“目录先行”三段式放行：
+# !/<infra>/
+# !/<infra>/**/
+# !/<infra>/**/.gitkeep
+# !/<infra>/**/*
+
+# 后置强制排除：即使位于已放行路径内，也绝不追踪真实环境密钥、嵌套源码目录、备份与临时产物。
+.env
+.env.*
+!/.env.example
+*.local.yaml
+*.local.yml
+*.secret.*
+*.pem
+*.key
+/wisp-be/
+/wisp-fe/
+/backup/
+/backups/
+*.sql.gz
+*.dump
+.DS_Store
+.idea/
+.vscode/
+*.log
+*.tmp
+*.swp
+*~
