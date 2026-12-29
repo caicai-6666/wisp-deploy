@@ -27,7 +27,7 @@
 ## 配置、编排与文档同步原则
 
 1. **三方同步更新**：修改 `docker-compose.yaml`、`.env.example` 或基础设施配置时，必须同步更新 [`README.md`](README.md) 对应章节，并在 [`CHANGELOG.md`](CHANGELOG.md) 追加变更记录。
-2. **容器内环境变量显式映射与隔离**：`.env` 仅作为 Compose 变量插值来源，`backend`、`mysql`、`neo4j` 均严禁声明 `env_file: .env` 全量注入，必须按服务在 `docker-compose.yaml` 的 `environment:` 中显式映射各自消费的变量；`MYSQL_ROOT_PASSWORD` 仅传入 `mysql` 容器用于初始化，严禁注入 `backend`；同时必须在 `environment:` 中显式固定 `APP_ENV: production`、`APP_HOST`、`APP_PORT`、`DATA_DIR: /workspace/data`、`HY_MEMORY_STORAGE_DIR: /workspace/data/hy_memory` 与内部依赖服务主机名（如 `mysql`、`neo4j`），防止本地开发配置（如 `localhost`、`127.0.0.1` 或 `./data`）穿透进容器；宿主机发布端口统一使用 `BACKEND_PORT`、`FRONTEND_PORT`（及数据库独立绑定/端口变量），不与容器内监听端口混用。
+2. **容器内环境变量显式映射与隔离**：`.env` 仅作为 Compose 变量插值来源，`backend`、`mysql`、`neo4j`、`redis`、`temporal` 均严禁声明 `env_file: .env` 全量注入，必须按服务在 `docker-compose.yaml` 的 `environment:` 中显式映射各自消费的变量；`MYSQL_ROOT_PASSWORD` 仅传入 `mysql` 容器用于初始化，严禁注入 `backend`；同时必须在 `environment:` 中显式固定 `APP_ENV: production`、`APP_HOST`、`APP_PORT`、`DATA_DIR: /workspace/data`、`HY_MEMORY_STORAGE_DIR: /workspace/data/hy_memory` 与内部依赖服务主机名（如 `mysql`、`neo4j`、`redis`、`temporal`），防止本地开发配置（如 `localhost`、`127.0.0.1` 或 `./data`）穿透进容器；宿主机发布端口统一使用 `BACKEND_PORT`、`FRONTEND_PORT`（及数据库/缓存/工作流独立绑定与端口变量），不与容器内监听端口混用。
 3. **密钥留空与特殊字符转义**：`.env.example` 中所有密钥、密码、Token 必须严格留空；`.env` 中包含 `$`、`#`、空格或 JSON 的值必须使用单引号 `'...'` 包裹。
 4. **白名单 `.gitignore` 维护**：本仓库 `.gitignore` 采用首行 `*` 默认全忽略 + 白名单显式放行策略。新增基础设施目录时必须遵循“先目录、再子目录、最后文件”三段放行，且严禁取消 `.env`、嵌套源码目录（`wisp-be/`、`wisp-fe/`）及 `/backup/` 的置底排除规则。
 5. **基础设施空卷边界**：若引入自定义基础设施，`<infra>/init/` 仅在数据卷为空时首次执行；已有数据卷的增量结构变更必须放入 `<infra>/migrations/` 并按 [`CHANGELOG.md`](CHANGELOG.md) 前置步骤显式执行。

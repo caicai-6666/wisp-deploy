@@ -69,6 +69,89 @@ services:
     init: true
     restart: unless-stopped
 
+  redis:
+    build:
+      context: ./redis
+      dockerfile: Dockerfile
+      args:
+        REDIS_VERSION: "${REDIS_VERSION:-7-alpine}"
+    environment:
+      # 禁止挂载 env_file: .env，仅传入 Redis 认证密码变量。
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请配置 .env}
+    command:
+      [
+        "sh",
+        "-c",
+        'exec redis-server /usr/local/etc/redis/redis.conf --requirepass "$$REDIS_PASSWORD"',
+      ]
+    ports:
+      # 使用独立 REDIS_BIND_ADDRESS（默认仅回环 127.0.0.1），禁止与前后端共用 BIND_ADDRESS。
+      - "${REDIS_BIND_ADDRESS:-127.0.0.1}:${REDIS_PORT:-10379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli -h 127.0.0.1 -p 6379 ping | grep -qx PONG',
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    stop_grace_period: 30s
+    mem_limit: ${REDIS_MEM_LIMIT:-512m}
+    init: true
+    restart: unless-stopped
+
+  temporal:
+    build:
+      context: ./temporal
+      dockerfile: Dockerfile
+      args:
+        TEMPORAL_CLI_VERSION: "${TEMPORAL_CLI_VERSION:-1.11.0}"
+    # 禁止挂载 env_file: .env，仅通过启动参数注入 Temporal 运行配置。
+    command:
+      [
+        "server",
+        "start-dev",
+        "--ip",
+        "0.0.0.0",
+        "--port",
+        "7233",
+        "--ui-port",
+        "8233",
+        "--db-filename",
+        "/data/temporal.db",
+        "--namespace",
+        "${TEMPORAL_NAMESPACE:-wisp}",
+      ]
+    ports:
+      # 使用独立 TEMPORAL_BIND_ADDRESS（默认仅回环 127.0.0.1），禁止与前后端共用 BIND_ADDRESS。
+      - "${TEMPORAL_BIND_ADDRESS:-127.0.0.1}:${TEMPORAL_GRPC_PORT:-10723}:7233"
+      - "${TEMPORAL_BIND_ADDRESS:-127.0.0.1}:${TEMPORAL_UI_PORT:-10823}:8233"
+    volumes:
+      - temporal-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "temporal",
+          "operator",
+          "cluster",
+          "health",
+          "--address",
+          "127.0.0.1:7233",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    stop_grace_period: 30s
+    mem_limit: ${TEMPORAL_MEM_LIMIT:-512m}
+    init: true
+    restart: unless-stopped
+
   backend:
     build:
       context: ${BACKEND_SOURCE:-./wisp-be}
@@ -99,17 +182,52 @@ services:
       NEO4J_USER: ${NEO4J_USER:-neo4j}
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:?请配置 .env}
       NEO4J_DATABASE: ${NEO4J_DATABASE:-neo4j}
-      # 单公司 Wisp 协同与交互策略（8 项）。
+      # Redis 7 统一会话、限流与 WS 一次性票据（固定容器内拓扑）。
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_DB: ${REDIS_DB:-0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请配置 .env}
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-wisp}
+      REDIS_CONNECT_TIMEOUT_SECONDS: ${REDIS_CONNECT_TIMEOUT_SECONDS:-5}
+      REDIS_SOCKET_TIMEOUT_SECONDS: ${REDIS_SOCKET_TIMEOUT_SECONDS:-5}
+      # 可插拔认证与 7 天滑动续期会话（预留钉钉/飞书配置键）。
+      AUTH_SESSION_TTL_SECONDS: ${AUTH_SESSION_TTL_SECONDS:-604800}
+      AUTH_PROVIDERS: ${AUTH_PROVIDERS:-web_pin}
+      AUTH_PIN_MAX_ATTEMPTS: ${AUTH_PIN_MAX_ATTEMPTS:-5}
+      AUTH_PIN_LOCKOUT_SECONDS: ${AUTH_PIN_LOCKOUT_SECONDS:-900}
+      AUTH_PIN_GLOBAL_MAX_ATTEMPTS: ${AUTH_PIN_GLOBAL_MAX_ATTEMPTS:-0}
+      AUTH_TRUSTED_PROXY_CIDRS: ${AUTH_TRUSTED_PROXY_CIDRS:-}
+      DINGTALK_ENABLED: ${DINGTALK_ENABLED:-false}
+      DINGTALK_CORP_ID: ${DINGTALK_CORP_ID:-}
+      DINGTALK_APP_KEY: ${DINGTALK_APP_KEY:-}
+      DINGTALK_APP_SECRET: ${DINGTALK_APP_SECRET:-}
+      FEISHU_ENABLED: ${FEISHU_ENABLED:-false}
+      FEISHU_APP_ID: ${FEISHU_APP_ID:-}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET:-}
+      # 单公司 Wisp 协同与交互策略（15 项）。
       WISP_MAX_HOPS: ${WISP_MAX_HOPS:-3}
       WISP_VOICE_PROACTIVE_ENABLED: ${WISP_VOICE_PROACTIVE_ENABLED:-true}
       WISP_VOICE_COOLDOWN_SECONDS: ${WISP_VOICE_COOLDOWN_SECONDS:-5}
       WISP_DEFAULT_ARTIFACT_SENSITIVITY: ${WISP_DEFAULT_ARTIFACT_SENSITIVITY:-unclassified}
       WISP_GUIDANCE_MAX_ACTIVE: ${WISP_GUIDANCE_MAX_ACTIVE:-5}
-      WISP_APPROVER_AUTH_SUBJECTS: ${WISP_APPROVER_AUTH_SUBJECTS:-}
+      WISP_GUIDANCE_INJECT_MAX_PER_TURN: ${WISP_GUIDANCE_INJECT_MAX_PER_TURN:-2}
+      WISP_GUIDANCE_DEFAULT_REMIND_INTERVAL_HOURS: ${WISP_GUIDANCE_DEFAULT_REMIND_INTERVAL_HOURS:-12}
+      WISP_GUIDANCE_DEFAULT_MAX_REMINDERS: ${WISP_GUIDANCE_DEFAULT_MAX_REMINDERS:-3}
+      WISP_GUIDANCE_PATROL_ENABLED: ${WISP_GUIDANCE_PATROL_ENABLED:-false}
+      WISP_GUIDANCE_PATROL_INTERVAL_SECONDS: ${WISP_GUIDANCE_PATROL_INTERVAL_SECONDS:-300}
       WISP_ARTIFACT_MAX_UPLOAD_BYTES: ${WISP_ARTIFACT_MAX_UPLOAD_BYTES:-20971520}
       WISP_ARTIFACT_INSPECT_MAX_CHARS: ${WISP_ARTIFACT_INSPECT_MAX_CHARS:-4000}
-      # hy-memory 长期记忆（存储路径固定于命名卷，其余 7 项显式注入）。
+      WISP_WORK_NOTE_MAX_BYTES: ${WISP_WORK_NOTE_MAX_BYTES:-524288}
+      WISP_WORK_NOTE_READ_MAX_LINES: ${WISP_WORK_NOTE_READ_MAX_LINES:-200}
+      WISP_WORK_NOTE_MAX_FILES_PER_EMPLOYEE: ${WISP_WORK_NOTE_MAX_FILES_PER_EMPLOYEE:-500}
+      # Entrance 统一通行证路径（容器内只读挂载，严禁填写入库或写死个人宿主路径）。
+      ENTRANCE_PASS_FILE: ${ENTRANCE_PASS_FILE:-}
+      # hy-memory 长期记忆（存储路径固定于命名卷，其余显式注入）。
       HY_MEMORY_STORAGE_DIR: /workspace/data/hy_memory
+      HY_MEMORY_ENTRANCE_PASS_FILE: ${HY_MEMORY_ENTRANCE_PASS_FILE:-}
+      HY_MEMORY_LLM_PROTOCOL: ${HY_MEMORY_LLM_PROTOCOL:-vllm}
+      HY_MEMORY_LLM_ENABLE_THINKING: ${HY_MEMORY_LLM_ENABLE_THINKING:-true}
+      HY_MEMORY_EMBEDDING_SEND_DIMENSIONS: ${HY_MEMORY_EMBEDDING_SEND_DIMENSIONS:-false}
       HY_MEMORY_LLM_BASE_URL: ${HY_MEMORY_LLM_BASE_URL:-}
       HY_MEMORY_LLM_API_KEY: ${HY_MEMORY_LLM_API_KEY:-}
       HY_MEMORY_LLM_MODEL: ${HY_MEMORY_LLM_MODEL:-}
@@ -117,16 +235,19 @@ services:
       HY_MEMORY_EMBEDDING_API_KEY: ${HY_MEMORY_EMBEDDING_API_KEY:-}
       HY_MEMORY_EMBEDDING_MODEL: ${HY_MEMORY_EMBEDDING_MODEL:-}
       HY_MEMORY_EMBEDDING_DIMS: ${HY_MEMORY_EMBEDDING_DIMS:-}
-      # 主对话模型服务（7 项）。
+      # 主对话模型服务（默认 1M 窗口、16K 输出上限；Entrance 单模型 deepseek-flash）。
+      LLM_ENTRANCE_PASS_FILE: ${LLM_ENTRANCE_PASS_FILE:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL_NAME: ${LLM_MODEL_NAME:-}
       LLM_PROFILE: ${LLM_PROFILE:-entrance}
       LLM_TOKEN_COUNTER_MODE: ${LLM_TOKEN_COUNTER_MODE:-local}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
-      LLM_CONTEXT_WINDOW_TOKENS: ${LLM_CONTEXT_WINDOW_TOKENS:-131072}
-      # presence 实时语音配置（11 项，默认关闭）。
+      LLM_CONTEXT_WINDOW_TOKENS: ${LLM_CONTEXT_WINDOW_TOKENS:-1000000}
+      LLM_MAX_COMPLETION_TOKENS: ${LLM_MAX_COMPLETION_TOKENS:-16000}
+      # presence 实时语音配置（默认关闭）。
       VOICE_ENABLED: ${VOICE_ENABLED:-false}
+      VOICE_ENTRANCE_PASS_FILE: ${VOICE_ENTRANCE_PASS_FILE:-}
       VOICE_ASR_PROVIDER: ${VOICE_ASR_PROVIDER:-}
       VOICE_TTS_PROVIDER: ${VOICE_TTS_PROVIDER:-}
       VOICE_VAD_PROVIDER: ${VOICE_VAD_PROVIDER:-silero}
@@ -137,15 +258,46 @@ services:
       VOICE_VAD_MODEL_PATH: ${VOICE_VAD_MODEL_PATH:-}
       VOICE_MAX_CONCURRENT_SESSIONS: ${VOICE_MAX_CONCURRENT_SESSIONS:-20}
       VOICE_WS_TICKET_TTL_SECONDS: ${VOICE_WS_TICKET_TTL_SECONDS:-30}
+      # Temporal 后台持久化工作流引擎（默认关闭，不阻断 /health 与前台业务）。
+      TEMPORAL_ENABLED: ${TEMPORAL_ENABLED:-false}
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-wisp}
+      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-wisp-relay-miner}
+      # 后台跨员工交互事件链挖掘 Agent（relay_miner，9 项非密钥显式映射，默认关闭定时调度）。
+      RELAY_MINER_ENABLED: ${RELAY_MINER_ENABLED:-false}
+      RELAY_MINER_INTERVAL_SECONDS: ${RELAY_MINER_INTERVAL_SECONDS:-1800}
+      RELAY_MINER_FRESH_GRACE_MINUTES: ${RELAY_MINER_FRESH_GRACE_MINUTES:-0}
+      RELAY_MINER_LOOKAHEAD_HOURS: ${RELAY_MINER_LOOKAHEAD_HOURS:-72}
+      RELAY_MINER_MAX_EVENTS_PER_RUN: ${RELAY_MINER_MAX_EVENTS_PER_RUN:-10}
+      RELAY_MINER_MAX_TRACE_NODES: ${RELAY_MINER_MAX_TRACE_NODES:-20}
+      RELAY_MINER_MAX_TRACE_DEPTH: ${RELAY_MINER_MAX_TRACE_DEPTH:-6}
+      RELAY_MINER_STAGE2_ENABLED: ${RELAY_MINER_STAGE2_ENABLED:-true}
+      RELAY_MINER_CLOSURE_CHECK_COOLDOWN_HOURS: ${RELAY_MINER_CLOSURE_CHECK_COOLDOWN_HOURS:-24}
+      # 外部通用能力 MCP 网关与原件自动转换（artisan_conch / Forge，10 项非密钥显式映射，默认关闭不阻断 /health 与前台业务）。
+      WISP_MCP_CONCH_ENABLED: ${WISP_MCP_CONCH_ENABLED:-false}
+      WISP_MCP_CONCH_BASE_URL: ${WISP_MCP_CONCH_BASE_URL:-http://host.docker.internal:11100/artisan-engine/forge}
+      WISP_MCP_CONCH_FILES_BASE_URL: ${WISP_MCP_CONCH_FILES_BASE_URL:-}
+      WISP_MCP_CONCH_TIMEOUT_SECONDS: ${WISP_MCP_CONCH_TIMEOUT_SECONDS:-75}
+      WISP_MCP_CONCH_CALLER_APP: ${WISP_MCP_CONCH_CALLER_APP:-wisp}
+      WISP_MCP_CONCH_ALLOW_SENSITIVE_ARTIFACTS: ${WISP_MCP_CONCH_ALLOW_SENSITIVE_ARTIFACTS:-false}
+      WISP_MCP_CONCH_MAX_OUTPUT_FILES: ${WISP_MCP_CONCH_MAX_OUTPUT_FILES:-10}
+      WISP_ARTIFACT_AUTO_CONVERT_ENABLED: ${WISP_ARTIFACT_AUTO_CONVERT_ENABLED:-false}
+      WISP_ARTIFACT_CONVERT_SYNC_WAIT_SECONDS: ${WISP_ARTIFACT_CONVERT_SYNC_WAIT_SECONDS:-15}
+      WISP_ARTIFACT_CONVERT_ALLOW_SENSITIVE: ${WISP_ARTIFACT_CONVERT_ALLOW_SENSITIVE:-false}
     depends_on:
       mysql:
         condition: service_healthy
       neo4j:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - backend-data:/workspace/data
+      # 需启用 Entrance 通行证文件时，请取消下行注释并替换为服务器实际 0600 文件路径（属主 UID 10001）：
+      # - /srv/secrets/entrance-pass:/run/secrets/entrance-pass:ro
+      # 同时在 .env 中设置 ENTRANCE_PASS_FILE=/run/secrets/entrance-pass
       # 若需挂载单个只读配置文件，必须使用长语法并设置 create_host_path: false，防止缺失文件时自动建目录：
       # - type: bind
       #   source: ./example.yaml
@@ -196,4 +348,6 @@ volumes:
   mysql-data:
   neo4j-data:
   neo4j-logs:
+  redis-data:
+  temporal-data:
   backend-data:

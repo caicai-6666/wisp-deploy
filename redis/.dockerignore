@@ -1,0 +1,5 @@
+**
+# 默认忽略全部构建上下文，仅放行 Dockerfile 与基线 redis.conf。
+
+!Dockerfile
+!redis.conf

@@ -18,6 +18,14 @@
 !/neo4j/**/
 !/neo4j/**/.gitkeep
 !/neo4j/**/*
+!/redis/
+!/redis/**/
+!/redis/**/.gitkeep
+!/redis/**/*
+!/temporal/
+!/temporal/**/
+!/temporal/**/.gitkeep
+!/temporal/**/*
 
 # 若按需新增其他基础设施目录（如 <infra>/），必须遵循“目录先行”三段式放行：
 # !/<infra>/
